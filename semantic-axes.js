@@ -139,7 +139,8 @@
     const wallRanges=(payload.wallRanges||[]).map(range=>({id:range.id,start:{...range.start},end:{...range.end},
       length:range.length,memberWallIds:[...(range.memberWallIds||[])],
       memberAxisIds:[...new Set((range.memberWallIds||[]).map(id=>axisByWallId.get(id)).filter(Boolean))],
-      branchPoints:(range.branchPoints||[]).map(point=>({...point}))}));
+      branchPoints:(range.branchPoints||[]).map(point=>({...point})),
+      psSides:(range.psSides||[]).map(side=>({...side}))}));
     return {schema:'cad-axis-handoff/1.0',method:'deterministic-geometry-baseline',
       source:payload.source||{},selectedWallLayers:[...selected],
       coordinateSystem:{name:'source-drawing-XY',unitsCode:payload.source?.unitsCode||0,

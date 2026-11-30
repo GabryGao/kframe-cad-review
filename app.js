@@ -328,8 +328,8 @@
     const regions = state.result.regions || [];
     $('drawing-scope').hidden = false;
     $('view-scope').innerHTML = '<option value="main">Main drawing / 主図面</option>'
-      + regions.map((region, index) => `<option value="${region.id}">Area ${index + 1} / 領域 ${index + 1} · ${coverageSummary(state.result,region.extents).visibleWalls} wall references</option>`).join('')
-      + '<option value="all">Whole drawing — all walls / 全図の壁</option>';
+      + regions.map((region, index) => `<option value="${region.id}">Area ${index + 1} / 領域 ${index + 1} · ${coverageSummary(state.result,region.extents).visibleWalls} logical wall ranges</option>`).join('')
+      + '<option value="all">Whole drawing — all logical wall ranges / 全図の連続壁範囲</option>';
     if (!['main', 'all', ...regions.map(region => region.id)].includes(state.viewScope)) state.viewScope = 'main';
     $('view-scope').value = state.viewScope;
     const remote = state.result.viewAssessment.remoteSegmentCount;
@@ -358,6 +358,7 @@
 
   function cleanWallSegments(result) {
     const value=result || state.result;
+    if(value===state.result&&state.semanticModel&&window.WALLOCCUPANCY)return WALLOCCUPANCY.outputSegments(occupancyData());
     return value?.wallOutputSegments || value?.wallReferences || value?.wallCenterlines || [];
   }
 
@@ -384,7 +385,9 @@
 
   function updateInfo() {
     if (!state.result) return;
-    const ext = state.result.extents;
+    const ext = state.result.extents, psReview=state.result.psReview;
+    const psMapped=(psReview?.enclosures||[]).reduce((count,enclosure)=>count+(enclosure.sides||[]).length,0);
+    const psUnresolved=(psReview?.enclosures||[]).reduce((count,enclosure)=>count+(enclosure.unresolvedSides||[]).length,0);
     $('drawing-info').innerHTML = `
       <div><dt>File / ファイル</dt><dd>${escapeHtml(state.fileName)}</dd></div>
       <div><dt>Format / 形式</dt><dd>${state.convertedText ? 'DWG → local ASCII DXF' : 'ASCII DXF'}</dd></div>
@@ -393,7 +396,7 @@
       <div><dt>Wall outlines / 壁輪郭線</dt><dd>${(state.result.wallBoundarySegments || []).length}</dd></div>
       <div><dt>Wall centerlines / 壁中心線</dt><dd>${state.result.wallCenterlines.length}</dd></div>
       <div><dt>Short omissions / 短壁省略</dt><dd>${state.result.wallCoverage?.omitted?.length || 0}</dd></div>
-      <div><dt>PS review / PS確認</dt><dd>${state.result.psReview?.markers?.length || 0} marker(s) · ${escapeHtml(state.result.psReview?.status || 'not-found')}</dd></div>
+      <div><dt>PS review / PS確認</dt><dd>${psReview?.markers?.length || 0} marker(s) · ${psMapped} mapped side(s) · ${psUnresolved} unresolved · ${escapeHtml(psReview?.status || 'not-found')}</dd></div>
       <div><dt>Structural model / 構造モデル</dt><dd>Not verified / 未確認</dd></div>`;
     const layers = state.result.layerAnalysis ? state.result.layerAnalysis.layers : [];
     if (!state.inspectedLayer || !layers.some(layer => layer.name === state.inspectedLayer)) {
@@ -494,13 +497,13 @@
     const junctions = cleanWalls.filter(segment => segment.outputRole === 'junction-connector').length;
     const candidates = state.result.placementCandidates;
     const high = candidates.filter(candidate => candidate.level === 'high').length;
-    const output=occupancyData(), outputCount=output.wallLines.length, intervalCount=output.walls.length;
-    const connectorCount=output.quality.junctionConnectorCount || 0;
+    const output=occupancyData(), outputCount=output.displayLines.length, rangeCount=output.wallRanges.length;
+    const intervalCount=output.walls.length,connectorCount=output.quality.displayJunctionConnectorCount || 0;
     const sourceLayers=recognizedWallLayerNames();
-    $('review-count').textContent = String(outputCount);
+    $('review-count').textContent = String(rangeCount);
     $('export-file-name').textContent = `${baseName(state.fileName)} — wall positions / 壁配置`;
     $('export-summary').textContent = outputCount
-      ? `${scopeLabel()} · ${outputCount} blue wall lines (${intervalCount} reference intervals + ${connectorCount} source-supported connectors). JSON keeps their direct start/end coordinates and excludes red source outlines. / 青い壁線 ${outputCount}本（基準区間 ${intervalCount}・原線根拠の接続 ${connectorCount}）。JSONは各線の始点・終点座標を保持し、赤い元輪郭線を含みません。`
+      ? `${scopeLabel()} · ${outputCount} blue lines (${rangeCount} corrected logical wall ranges + ${connectorCount} source-supported connectors; ${intervalCount} source intervals retained for traceability). / 青い線 ${outputCount}本（補正後の連続壁範囲 ${rangeCount}・原線根拠の接続 ${connectorCount}、追跡用の元区間 ${intervalCount}）。`
       : 'No reliable walls were extracted. You can still export the explanation JSON. / 信頼できる壁を抽出できませんでした。説明JSONは出力できます。';
     const unresolved=output.quality.unresolvedIntervalCount;
     $('export-coverage-note').textContent = !outputCount
@@ -946,16 +949,17 @@
 
   function coverageSummary(result,bounds) {
     const walls=result.wallReferences || result.wallCenterlines || [], unresolved=result.wallCoverage?.unresolved || [];
+    const ranges=result.wallRanges || walls;
     const omitted=result.wallCoverage?.omitted || [];
     const boundaries=result.wallBoundarySegments || [];
-    const visible=CADCORE.segmentsInBounds(walls,bounds),visibleWalls=visible.length;
+    const visible=CADCORE.segmentsInBounds(walls,bounds),visibleRanges=CADCORE.segmentsInBounds(ranges,bounds),visibleWalls=visibleRanges.length;
     const visibleBoundaries=CADCORE.segmentsInBounds(boundaries,bounds).length;
     const visibleJoins=visible.reduce((n,w)=>n+(w.continuity?.gaps?.length||0),0);
     const visibleSingle=visible.filter(w=>w.centerlineBasis==='single-edge-hypothesis').length;
     const visibleUnresolved=CADCORE.segmentsInBounds(unresolved,bounds).length;
     const visibleOmitted=CADCORE.segmentsInBounds(omitted,bounds).length;
-    return {visibleWalls,totalWalls:walls.length,visibleBoundaries,totalBoundaries:boundaries.length,visibleJoins,visibleSingle,visibleUnresolved,totalUnresolved:unresolved.length,visibleOmitted,totalOmitted:omitted.length,
-      text:`Current area: ${visibleBoundaries} wall-outline segments · ${visibleWalls} wall references · ${visibleJoins} source-supported reconnections. Full drawing: ${boundaries.length} wall-outline segments · ${walls.length} wall references. / 表示領域：壁輪郭線${visibleBoundaries}本・壁基準線${visibleWalls}区間・原線に基づく接続${visibleJoins}か所。全図：壁輪郭線${boundaries.length}本・壁基準線${walls.length}区間。`};
+    return {visibleWalls,totalWalls:ranges.length,visibleIntervals:visible.length,totalIntervals:walls.length,visibleBoundaries,totalBoundaries:boundaries.length,visibleJoins,visibleSingle,visibleUnresolved,totalUnresolved:unresolved.length,visibleOmitted,totalOmitted:omitted.length,
+      text:`Current area: ${visibleBoundaries} wall-outline segments · ${visibleWalls} corrected logical wall ranges · ${visibleJoins} source-supported reconnections. Full drawing: ${boundaries.length} wall-outline segments · ${ranges.length} logical ranges. / 表示領域：壁輪郭線${visibleBoundaries}本・補正後の連続壁範囲${visibleWalls}区間・原線に基づく接続${visibleJoins}か所。全図：壁輪郭線${boundaries.length}本・連続壁範囲${ranges.length}区間。`};
   }
 
   function renderWallCoverage() {
@@ -963,7 +967,7 @@
     const unresolved=state.result.wallCoverage?.unresolved || [];
     const omitted=state.result.wallCoverage?.omitted || [];
     const summary=coverageSummary(state.result,scopeBounds());
-    $('wall-output-caption').textContent=`Red: ${summary.visibleBoundaries} recognized source wall-outline segments. Blue: ${summary.visibleWalls} wall references, including ${summary.visibleSingle} provisional source-edge references (not verified centers) · ${summary.visibleJoins} source-supported reconnections. / 赤：認識済み壁輪郭線${summary.visibleBoundaries}本。青：壁基準線${summary.visibleWalls}区間（片側原線の暫定基準${summary.visibleSingle}区間・壁芯未確認）・原線に基づく接続${summary.visibleJoins}か所。`;
+    $('wall-output-caption').textContent=`Red: ${summary.visibleBoundaries} recognized source wall-outline segments. Blue: ${summary.visibleWalls} corrected logical wall ranges derived from ${summary.visibleIntervals} source intervals, including ${summary.visibleSingle} provisional source-edge intervals · ${summary.visibleJoins} source-supported reconnections. / 赤：認識済み壁輪郭線${summary.visibleBoundaries}本。青：元区間${summary.visibleIntervals}本から整理した補正後の連続壁範囲${summary.visibleWalls}区間（片側原線の暫定区間${summary.visibleSingle}本）・原線に基づく接続${summary.visibleJoins}か所。`;
     const coverageView=$('result-view').value==='coverage';
     $('show-unresolved').disabled=!coverageView;
     $('coverage-status').textContent=summary.visibleUnresolved||summary.visibleOmitted
@@ -1001,7 +1005,8 @@
     else drawSegmentsOn(original, sourceContext, state.result.originalSegs.filter(segment => segment.layer === state.inspectedLayer), '#008fae', 2.2, 1, [], bounds);
     drawLayerSymbols(sourceContext, original, fittedTransform(original, 15, bounds), state.inspectedLayer);
     // Inspecting annotation/equipment must never crop the independent wall output.
-    const lines=state.result.wallOutputSegments || state.result.wallReferences || state.result.wallCenterlines || [];
+    const lines=state.semanticModel&&typeof WALLOCCUPANCY!=='undefined'
+      ?WALLOCCUPANCY.outputSegments(occupancyData()):cleanWallSegments();
     drawSegmentsOn(clean, clean.getContext('2d'), recognizedWallSegments(), '#ffb3ad', 5.2, 0.42, [], outputBounds);
     drawSegmentsOn(clean, clean.getContext('2d'), recognizedWallSegments(), '#d92d20', 1.35, 0.98, [], outputBounds);
     drawSegmentsOn(clean, clean.getContext('2d'), lines, '#176fe6', 2.2, 1, [], outputBounds);
@@ -1097,31 +1102,51 @@
     return bounds;
   }
 
+  function rangeAxisIds(range,links) {
+    return [...new Set((range?.memberWallIds||[]).map(id=>links[id]).filter(Boolean))];
+  }
+
+  function selectedWallRange(data,links) {
+    return (data.wallRanges||[]).find(range=>rangeAxisIds(range,links).includes(state.axisId)) || null;
+  }
+
+  function selectAxisPosition(axisId) {
+    const {data,links}=occupancySelection(),index=data.wallRanges.findIndex(range=>rangeAxisIds(range,links).includes(axisId));
+    if(index<0)return;
+    state.axisId=axisId;state.positionPage=Math.floor(index/12);
+    state.inspectedLayer=state.result.selectedWallLayers[0]||state.inspectedLayer;
+    state.viewLayer=null;
+    renderLayerAnalysis();renderPositionTable();renderAxisDetail();draw();
+  }
+
   function renderPositionTable() {
     const {data,links}=occupancySelection(), axes=new Map(data.axes.map(a=>[a.id,a]));
-    if(!Object.values(links).includes(state.axisId))state.axisId=links[data.walls[0]?.id]||null;
-    const size=12,pages=Math.max(1,Math.ceil(data.walls.length/size));
+    const ranges=data.wallRanges||[],visibleAxes=new Set(ranges.flatMap(range=>rangeAxisIds(range,links)));
+    if(!visibleAxes.has(state.axisId))state.axisId=rangeAxisIds(ranges[0],links)[0]||null;
+    const size=12,pages=Math.max(1,Math.ceil(ranges.length/size));
     state.positionPage=Math.max(0,Math.min(state.positionPage||0,pages-1));
     const start=state.positionPage*size;
-    $('position-summary').textContent=`${scopeLabel()} · ${data.walls.length} intervals / 壁区間 · ${data.units.label}`;
-    $('position-rows').innerHTML=data.walls.slice(start,start+size).map(w=>{
-      const a=axes.get(w.axisId),selected=links[w.id]===state.axisId;
-      return `<tr data-wall="${w.id}" data-active="${selected}"><td><button type="button" data-wall="${w.id}" aria-pressed="${selected}" aria-label="${w.id} · ${escapeHtml(a.name)} · Select wall / 壁を選択">${w.id}</button></td><td>${escapeHtml(a.name)}<small>${a.nameSource==='drawing'?'Detected / 図面符号':'Generated / 生成名'}</small></td><td title="${w.from} → ${w.to}">${formatMeasurement(w.from)} → ${formatMeasurement(w.to)}</td></tr>`;
-    }).join('')||'<tr><td colspan="3">No wall intervals in this area. / この範囲では壁区間を抽出できませんでした。</td></tr>';
+    $('position-summary').textContent=`${scopeLabel()} · ${ranges.length} corrected logical ranges from ${data.walls.length} source intervals / 補正後の連続壁範囲 ${ranges.length}・元区間 ${data.walls.length} · ${data.units.label}`;
+    $('position-rows').innerHTML=ranges.slice(start,start+size).map(range=>{
+      const a=axes.get(range.axisId),selected=rangeAxisIds(range,links).includes(state.axisId);
+      const ps=(range.psSides||[]).length?`<small>PS: ${range.psSides.map(item=>escapeHtml(item.side)).join(', ')}</small>`:'';
+      return `<tr data-range="${range.id}" data-active="${selected}"><td><button type="button" data-range="${range.id}" aria-pressed="${selected}" aria-label="${range.id} · ${escapeHtml(a?.name||range.axisId)} · Select logical wall range / 連続壁範囲を選択">${range.id}</button><small>${range.memberWallIds.length} source interval(s) / 元区間</small>${ps}</td><td>${escapeHtml(a?.name||range.axisId)}<small>${a?.nameSource==='drawing'?'Detected / 図面符号':'Generated / 生成名'}</small></td><td title="${range.from} → ${range.to}">${formatMeasurement(range.from)} → ${formatMeasurement(range.to)}</td></tr>`;
+    }).join('')||'<tr><td colspan="3">No logical wall ranges in this area. / この範囲では連続壁範囲を抽出できませんでした。</td></tr>';
     $('position-page').textContent=`${state.positionPage+1} / ${pages}`;
     $('position-prev').disabled=state.positionPage===0;
     $('position-next').disabled=state.positionPage===pages-1;
-    const wall=data.walls.find(w=>links[w.id]===state.axisId),axis=state.semanticModel?.axes.find(a=>a.id===state.axisId);
+    const range=selectedWallRange(data,links),axis=state.semanticModel?.axes.find(a=>a.id===state.axisId);
     const detail=$('position-selection');
-    if(!wall||!axis){detail.textContent='No selected wall. An empty result does not prove there are no walls. / 壁の選択なし。空の結果は、壁がないことを示すものではありません。';return;}
-    const a=axes.get(wall.axisId),description=CADSEMANTICS.describeAxis(axis,state.semanticModel);
-    detail.innerHTML=`<h4>${wall.id} · ${escapeHtml(a.name)}</h4><p><strong>Wall candidate / 壁候補</strong><br>${formatMeasurement(wall.from)} → ${formatMeasurement(wall.to)} ${escapeHtml(data.units.label)}</p><p class="selected-evidence">${escapeHtml(description.ja)}</p><details><summary>English explanation / 英語の説明</summary><p>${escapeHtml(description.en)}</p></details><p>Axis origin / 軸原点: (${formatMeasurement(a.origin.x)}, ${formatMeasurement(a.origin.y)})<br>Direction / 方向: (${formatMeasurement(a.direction.x)}, ${formatMeasurement(a.direction.y)})</p><p>Evidence score / 根拠スコア: ${axis.confidence?.value==null?'Unknown / 不明':Math.round(axis.confidence.value*100)+'/100'}<br>Uncalibrated, not accuracy. / 未校正・正解率ではありません。</p>`;
+    if(!range||!axis){detail.textContent='No selected logical wall range. An empty result does not prove there are no walls. / 連続壁範囲の選択なし。空の結果は、壁がないことを示すものではありません。';return;}
+    const a=axes.get(range.axisId),description=CADSEMANTICS.describeAxis(axis,state.semanticModel);
+    const ps=(range.psSides||[]).length?`<p><strong>PS enclosure sides / PS囲い</strong><br>${range.psSides.map(item=>`${escapeHtml(item.markerId)}: ${escapeHtml(item.side)}`).join('<br>')}</p>`:'';
+    detail.innerHTML=`<h4>${range.id} · ${escapeHtml(a?.name||range.axisId)}</h4><p><strong>Corrected logical wall range / 補正後の連続壁範囲</strong><br>${formatMeasurement(range.from)} → ${formatMeasurement(range.to)} ${escapeHtml(data.units.label)}<br>Length / 長さ: ${formatMeasurement(range.length)} · Source intervals / 元区間: ${range.memberWallIds.length}</p>${ps}<p class="selected-evidence">${escapeHtml(description.ja)}</p><details><summary>English explanation / 英語の説明</summary><p>${escapeHtml(description.en)}</p></details><p>Range start / 範囲始点: (${formatMeasurement(range.start.x)}, ${formatMeasurement(range.start.y)})<br>Range end / 範囲終点: (${formatMeasurement(range.end.x)}, ${formatMeasurement(range.end.y)})<br>Axis origin / 軸原点: (${formatMeasurement(a.origin.x)}, ${formatMeasurement(a.origin.y)})<br>Direction / 方向: (${formatMeasurement(a.direction.x)}, ${formatMeasurement(a.direction.y)})</p><p>Evidence score / 根拠スコア: ${axis.confidence?.value==null?'Unknown / 不明':Math.round(axis.confidence.value*100)+'/100'}<br>Uncalibrated, not accuracy. / 未校正・正解率ではありません。</p>`;
   }
 
-  function selectPosition(wallId) {
-    const {data,links}=occupancySelection(),index=data.walls.findIndex(w=>w.id===wallId);
+  function selectPosition(rangeId) {
+    const {data,links}=occupancySelection(),index=data.wallRanges.findIndex(range=>range.id===rangeId);
     if(index<0)return;
-    state.axisId=links[wallId];state.positionPage=Math.floor(index/12);
+    state.axisId=rangeAxisIds(data.wallRanges[index],links)[0]||null;state.positionPage=Math.floor(index/12);
     state.inspectedLayer=state.result.selectedWallLayers[0]||state.inspectedLayer;
     state.viewLayer=null;
     renderLayerAnalysis();renderPositionTable();renderAxisDetail();draw();
@@ -1140,18 +1165,18 @@
   }
 
   function drawPositionHighlight(original,clean,sourceBounds,outputBounds) {
-    const {data,links}=occupancySelection(),wall=data.walls.find(w=>links[w.id]===state.axisId);
-    if(!wall)return;
-    const axis=state.semanticModel.axes.find(a=>a.id===state.axisId);
-    if(!axis)return;
-    const source=positionSources(axis,state.result.originalSegs);
+    const {data,links}=occupancySelection(),range=selectedWallRange(data,links);
+    if(!range)return;
+    const source=[...new Map(rangeAxisIds(range,links).flatMap(id=>{
+      const axis=state.semanticModel.axes.find(item=>item.id===id);return axis?positionSources(axis,state.result.originalSegs):[];
+    }).map(segment=>[segment.id,segment])).values()];
     drawSegmentsOn(original,original.getContext('2d'),source,'#102e5c',4,1,[],sourceBounds);
-    const line=WALLOCCUPANCY.segments(data).find(s=>s.id===wall.id);
+    const line=WALLOCCUPANCY.rangeSegments(data).find(s=>s.id===range.id);
     for(const [target,bounds] of [[original,sourceBounds],[clean,outputBounds]]) {
       const context=target.getContext('2d'),t=fittedTransform(target,15,bounds),ratio=window.devicePixelRatio||1;
       drawSegmentsOn(target,context,[line],'#102e5c',4,1,[],bounds);
       context.save();context.fillStyle='#102e5c';context.font=`${12*ratio}px sans-serif`;
-      context.fillText(wall.id,t.x((line.x1+line.x2)/2)+8*ratio,t.y((line.y1+line.y2)/2)-8*ratio);context.restore();
+      context.fillText(range.id,t.x((line.x1+line.x2)/2)+8*ratio,t.y((line.y1+line.y2)/2)-8*ratio);context.restore();
     }
   }
 
@@ -1165,11 +1190,11 @@
 
   function renderOccupancySummary() {
     const data=occupancyData(), axes=new Map(data.axes.map(a=>[a.id,a]));
-    $('occupancy-summary').textContent = `${scopeLabel()} · ${data.wallLines.length} blue lines (${data.quality.junctionConnectorCount || 0} connectors) · ${data.wallRanges.length} logical ranges · ${data.walls.length} source intervals · ${data.axes.length} axes · units: ${data.units.label} / 青い壁線 ${data.wallLines.length}本（接続 ${data.quality.junctionConnectorCount || 0}本）・連続壁範囲 ${data.wallRanges.length}・元区間 ${data.walls.length}・軸 ${data.axes.length}本・単位 ${data.units.label}`;
-    $('occupancy-rows').innerHTML = data.walls.map(w=>{
-      const a=axes.get(w.axisId);
-      return `<tr><td>${escapeHtml(a.name)}<br><small>${a.nameSource==='drawing'?'Detected / 図面から検出':'Generated / 自動生成'} · ${escapeHtml(a.id)}</small></td><td>${escapeHtml(a.areaId)}</td><td>${escapeHtml(String(w.from))}</td><td>${escapeHtml(String(w.to))}</td></tr>`;
-    }).join('') || '<tr><td colspan="4">No extracted wall intervals / 抽出した壁区間なし</td></tr>';
+    $('occupancy-summary').textContent = `${scopeLabel()} · ${data.displayLines.length} blue lines (${data.quality.displayJunctionConnectorCount || 0} connectors) · ${data.wallRanges.length} corrected logical ranges · ${data.walls.length} source intervals · ${data.axes.length} axes · units: ${data.units.label} / 青い壁線 ${data.displayLines.length}本（接続 ${data.quality.displayJunctionConnectorCount || 0}本）・補正後の連続壁範囲 ${data.wallRanges.length}・元区間 ${data.walls.length}・軸 ${data.axes.length}本・単位 ${data.units.label}`;
+    $('occupancy-rows').innerHTML = data.wallRanges.map(range=>{
+      const a=axes.get(range.axisId),ps=(range.psSides||[]).length?` · PS ${range.psSides.map(item=>escapeHtml(item.side)).join(', ')}`:'';
+      return `<tr><td>${escapeHtml(a?.name||range.axisId)}<br><small>${a?.nameSource==='drawing'?'Detected / 図面から検出':'Generated / 自動生成'} · ${escapeHtml(range.id)} · ${range.memberWallIds.length} source interval(s)${ps}</small></td><td>${escapeHtml(range.areaId)}</td><td>${escapeHtml(String(range.from))}</td><td>${escapeHtml(String(range.to))}</td></tr>`;
+    }).join('') || '<tr><td colspan="4">No corrected logical wall ranges / 補正後の連続壁範囲なし</td></tr>';
   }
 
   function exportOccupancyText() {
@@ -1321,15 +1346,15 @@
   });
   $('view-scope').addEventListener('change', event => changeScope(event.target.value));
   $('export-scope').addEventListener('change', event => changeScope(event.target.value));
-  $('position-rows').addEventListener('click',event=>{const row=event.target.closest('[data-wall]');if(row)selectPosition(row.dataset.wall);});
+  $('position-rows').addEventListener('click',event=>{const row=event.target.closest('[data-range]');if(row)selectPosition(row.dataset.range);});
   for(const [id,step] of [['position-prev',-1],['position-next',1]])$(id).addEventListener('click',()=>{state.positionPage+=step;renderPositionTable();});
   for(const id of ['wall-result-canvas','layer-context-canvas'])$(id).addEventListener('click',event=>{
     if(!state.result||!state.semanticModel)return;
     const target=$(id),rect=target.getBoundingClientRect();
     const bounds=id==='layer-context-canvas'&&!isRecognizedWallLayer(state.inspectedLayer)?layerExtents(state.inspectedLayer):resultBounds();
-    const t=fittedTransform(target,15,bounds),lines=WALLOCCUPANCY.segments(occupancyData()).map(s=>({id:s.id,x1:t.x(s.x1),y1:t.y(s.y1),x2:t.x(s.x2),y2:t.y(s.y2)}));
-    const wall=WALLOCCUPANCY.hitTest(lines,{x:(event.clientX-rect.left)*target.width/rect.width,y:(event.clientY-rect.top)*target.height/rect.height},8*(window.devicePixelRatio||1));
-    if(wall)selectPosition(wall);
+    const t=fittedTransform(target,15,bounds),lines=WALLOCCUPANCY.rangeSegments(occupancyData()).map(s=>({id:s.id,x1:t.x(s.x1),y1:t.y(s.y1),x2:t.x(s.x2),y2:t.y(s.y2)}));
+    const range=WALLOCCUPANCY.hitTest(lines,{x:(event.clientX-rect.left)*target.width/rect.width,y:(event.clientY-rect.top)*target.height/rect.height},8*(window.devicePixelRatio||1));
+    if(range)selectPosition(range);
   });
   $('export-converted').addEventListener('click', () => {
     if (state.convertedText) download(state.convertedText, `${baseName(state.fileName)}-converted.dxf`, 'application/dxf');
@@ -1341,10 +1366,10 @@
   $('export-handoff').addEventListener('click', exportHandoff);
   $('export-png').addEventListener('click', exportPNG);
   $('export-svg').addEventListener('click', exportSVG);
-  $('axis-select').addEventListener('change',event=>{const {links}=occupancySelection();selectPosition(Object.keys(links).find(id=>links[id]===event.target.value));});
+  $('axis-select').addEventListener('change',event=>selectAxisPosition(event.target.value));
   for(const [id,step] of [['axis-prev',-1],['axis-next',1]]) $(id).addEventListener('click',()=>{
-    const {data,links}=occupancySelection(),index=data.walls.findIndex(w=>links[w.id]===state.axisId);
-    if(data.walls[index+step])selectPosition(data.walls[index+step].id);
+    const {data,links}=occupancySelection(),visible=[...new Set(data.wallRanges.flatMap(range=>rangeAxisIds(range,links)))];
+    const index=visible.indexOf(state.axisId);if(visible[index+step])selectAxisPosition(visible[index+step]);
   });
   $('show-unresolved').addEventListener('change', draw);
   $('result-view').addEventListener('change', draw);

@@ -1573,9 +1573,10 @@
   function detectPsReview(entities, segments, wallReferences, options) {
     const opts=options||{};
     const markerTypes=new Set(['TEXT','MTEXT','ATTRIB','ATTDEF']);
-    const markers=(entities||[]).filter(entity=>markerTypes.has(entity.type)&&entity.text).flatMap((entity,index)=>{
-      const normalized=String(entity.text).replace(/[Ｐｐ]/g,'P').replace(/[Ｓｓ]/g,'S').toUpperCase();
-      if(!/(^|[^A-Z0-9])P\s*\.?\s*S([^A-Z0-9]|$)/.test(normalized))return [];
+    const standalonePsLabel=text=>/^\(?P\.?S\.?\)?(?:-?\d+)?$/.test(String(text||'')
+      .replace(/[Ｐｐ]/g,'P').replace(/[Ｓｓ]/g,'S').replace(/[（]/g,'(').replace(/[）]/g,')')
+      .replace(/[－]/g,'-').replace(/[\s\u3000]/g,'').toUpperCase());
+    const markers=(entities||[]).filter(entity=>markerTypes.has(entity.type)&&standalonePsLabel(entity.text)).flatMap((entity,index)=>{
       const x=Number.isFinite(entity.x1)?entity.x1:entity.cx;
       const y=Number.isFinite(entity.y1)?entity.y1:entity.cy;
       return [{id:`ps-marker-${index+1}`,text:String(entity.text),layer:entity.layer||'0',
@@ -1586,49 +1587,113 @@
       note:'No explicit PS label was found. No automatic thin-wall exception was applied.'};
     const ext=extentsOf(segments||[]),searchRadius=opts.unitsCode===4?3000:Math.max(1,ext.diag*.08);
     const angleTolerance=Math.sin(Math.PI/36),sideNames=['left','right','bottom','top'];
+    const adjacentSides={left:['bottom','top'],right:['bottom','top'],bottom:['left','right'],top:['left','right']};
+    const references=(wallReferences||[]).flatMap(wall=>{
+      const length=segLen(wall),thickness=wallReferenceWidth(wall);
+      if(length<=1e-6||thickness<=0)return [];
+      const ux=(wall.x2-wall.x1)/length,uy=(wall.y2-wall.y1)/length;
+      const horizontal=Math.abs(ux)>=1-angleTolerance,vertical=Math.abs(uy)>=1-angleTolerance;
+      if(!horizontal&&!vertical)return [];
+      return [{wall,length,thickness,halfThickness:thickness/2,orientation:horizontal?'horizontal':'vertical',
+        position:horizontal?(wall.y1+wall.y2)/2:(wall.x1+wall.x2)/2,
+        from:horizontal?Math.min(wall.x1,wall.x2):Math.min(wall.y1,wall.y2),
+        to:horizontal?Math.max(wall.x1,wall.x2):Math.max(wall.y1,wall.y2)}];
+    });
+    const cornerSupported=(a,b)=>{
+      const vertical=a.orientation==='vertical'?a:b,horizontal=a.orientation==='horizontal'?a:b;
+      if(vertical.orientation!=='vertical'||horizontal.orientation!=='horizontal')return false;
+      const tolerance=Math.max(2,Math.min(vertical.thickness,horizontal.thickness)*.1);
+      return vertical.position>=horizontal.from-vertical.halfThickness-tolerance
+        &&vertical.position<=horizontal.to+vertical.halfThickness+tolerance
+        &&horizontal.position>=vertical.from-horizontal.halfThickness-tolerance
+        &&horizontal.position<=vertical.to+horizontal.halfThickness+tolerance;
+    };
     const enclosures=markers.map(marker=>{
-      if(!marker.point)return {markerId:marker.id,sides:[],unresolvedSides:[...sideNames],voidPreserved:false};
+      if(!marker.point)return {markerId:marker.id,markerPoint:null,sides:[],unresolvedSides:[...sideNames],
+        unresolvedReasons:Object.fromEntries(sideNames.map(side=>[side,'marker-position-unavailable'])),
+        voidBounds:null,shapeStatus:'per-side-review',voidPreserved:true};
       const choices={left:[],right:[],bottom:[],top:[]};
-      for(const wall of wallReferences||[]) {
-        const length=segLen(wall),thickness=wallReferenceWidth(wall);
-        if(length<=1e-6||thickness<=0)continue;
-        const ux=(wall.x2-wall.x1)/length,uy=(wall.y2-wall.y1)/length;
-        const minx=Math.min(wall.x1,wall.x2),maxx=Math.max(wall.x1,wall.x2);
-        const miny=Math.min(wall.y1,wall.y2),maxy=Math.max(wall.y1,wall.y2);
-        const tolerance=Math.max(2,thickness*.05);
-        if(Math.abs(ux)>=1-angleTolerance&&marker.point.x>=minx-tolerance&&marker.point.x<=maxx+tolerance) {
-          const y=(wall.y1+wall.y2)/2,distance=Math.abs(y-marker.point.y);
-          if(distance<=searchRadius)choices[y<marker.point.y?'bottom':'top'].push({wall,distance,thickness});
-        } else if(Math.abs(uy)>=1-angleTolerance&&marker.point.y>=miny-tolerance&&marker.point.y<=maxy+tolerance) {
-          const x=(wall.x1+wall.x2)/2,distance=Math.abs(x-marker.point.x);
-          if(distance<=searchRadius)choices[x<marker.point.x?'left':'right'].push({wall,distance,thickness});
+      for(const reference of references) {
+        const endpointAllowance=Math.max(2,reference.thickness*.55);
+        if(reference.orientation==='horizontal'&&marker.point.x>=reference.from-endpointAllowance
+          &&marker.point.x<=reference.to+endpointAllowance) {
+          const distance=Math.abs(reference.position-marker.point.y);
+          if(distance<=searchRadius)choices[reference.position<marker.point.y?'bottom':'top'].push({...reference,distance});
+        } else if(reference.orientation==='vertical'&&marker.point.y>=reference.from-endpointAllowance
+          &&marker.point.y<=reference.to+endpointAllowance) {
+          const distance=Math.abs(reference.position-marker.point.x);
+          if(distance<=searchRadius)choices[reference.position<marker.point.x?'left':'right'].push({...reference,distance});
         }
       }
       const sides=sideNames.flatMap(side=>{
-        const chosen=choices[side].sort((a,b)=>a.distance-b.distance||segLen(b.wall)-segLen(a.wall))[0];
+        choices[side].sort((a,b)=>a.distance-b.distance||b.length-a.length).splice(12);
+        for(const choice of choices[side]) {
+          choice.supportedCorners=adjacentSides[side].filter(adjacent=>choices[adjacent]
+            .some(other=>cornerSupported(choice,other)));
+          const directLimit=Math.min(searchRadius,Math.max(opts.unitsCode===4?600:searchRadius*.2,choice.thickness*4));
+          choice.accepted=choice.distance<=directLimit||choice.supportedCorners.length>0;
+          choice.score=choice.supportedCorners.length*searchRadius*.5-choice.distance;
+        }
+        const chosen=choices[side].filter(choice=>choice.accepted)
+          .sort((a,b)=>b.score-a.score||b.supportedCorners.length-a.supportedCorners.length
+            ||a.distance-b.distance||b.length-a.length)[0];
         if(!chosen)return [];
-        const wall=chosen.wall;
+        const wall=chosen.wall,mappingEvidence=['marker-inside-wall-strip-extension'];
+        if(chosen.supportedCorners.length)mappingEvidence.push('source-supported-adjacent-corner');
         return [{side,wallId:wall.id,thickness:chosen.thickness,distanceFromMarker:chosen.distance,
+          connectionCount:chosen.supportedCorners.length,connectedSides:[...chosen.supportedCorners],mappingEvidence,
           geometry:{x1:wall.x1,y1:wall.y1,x2:wall.x2,y2:wall.y2},
           sourceSegmentIds:[...new Set([...(wall.sourceSegmentIds||[]),...(wall.supportingSourceSegmentIds||[])])]}];
       });
       const unresolvedSides=sideNames.filter(side=>!sides.some(item=>item.side===side));
+      const unresolvedReasons=Object.fromEntries(unresolvedSides.map(side=>[side,choices[side].length
+        ?'nearby-reference-lacks-marker-or-corner-support':'no-axis-aligned-reference-near-marker']));
       const side=(name)=>sides.find(item=>item.side===name);
-      const bounds=unresolvedSides.length?null:{
+      const rectangleSupported=!unresolvedSides.length
+        &&cornerSupported(choices.left.find(item=>item.wall.id===side('left').wallId),choices.bottom.find(item=>item.wall.id===side('bottom').wallId))
+        &&cornerSupported(choices.left.find(item=>item.wall.id===side('left').wallId),choices.top.find(item=>item.wall.id===side('top').wallId))
+        &&cornerSupported(choices.right.find(item=>item.wall.id===side('right').wallId),choices.bottom.find(item=>item.wall.id===side('bottom').wallId))
+        &&cornerSupported(choices.right.find(item=>item.wall.id===side('right').wallId),choices.top.find(item=>item.wall.id===side('top').wallId));
+      const bounds=rectangleSupported?{
         minx:(side('left').geometry.x1+side('left').geometry.x2)/2,
         maxx:(side('right').geometry.x1+side('right').geometry.x2)/2,
         miny:(side('bottom').geometry.y1+side('bottom').geometry.y2)/2,
         maxy:(side('top').geometry.y1+side('top').geometry.y2)/2,
-      };
-      return {markerId:marker.id,markerPoint:{...marker.point},sides,unresolvedSides,
-        voidBounds:bounds,voidPreserved:unresolvedSides.length===0};
+      }:null;
+      return {markerId:marker.id,markerPoint:{...marker.point},sides,unresolvedSides,unresolvedReasons,
+        voidBounds:bounds,shapeStatus:rectangleSupported?'closed-rectangle-supported':'per-side-review',voidPreserved:true};
     });
     const complete=enclosures.every(enclosure=>enclosure.unresolvedSides.length===0);
     return {status:complete?'enclosure-sides-recognized':'manual-review-required',markers,enclosures,
       reviewUnit:'each enclosure side',automaticThinWallExceptionApplied:false,
       note:complete
-        ?'Each PS enclosure side was identified as a separate paired wall reference. The shaft void remains empty; endpoints, openings and structural use still require review.'
-        :'PS labels were found, but one or more enclosure sides could not be identified. Do not fill the shaft void; review every side, endpoint, connection and opening.'};
+        ?'Each PS enclosure side was identified separately. No rectangular shape is assumed unless all four source-supported corners agree. The shaft void remains empty; endpoints, openings and structural use still require review.'
+        :'PS labels were found, but one or more enclosure sides could not be identified with marker or adjacent-corner support. The shaft void remains empty; review every side, endpoint, connection and opening.'};
+  }
+
+  function linkPsReviewToWallRanges(ranges, psReview) {
+    const rangeByWallId=new Map();
+    for(const range of ranges||[]) {
+      range.psSides=[];
+      for(const wallId of range.memberWallIds||[])rangeByWallId.set(String(wallId),range);
+    }
+    for(const enclosure of psReview?.enclosures||[]) {
+      const unresolved=new Set((enclosure.unresolvedSides||[]).map(String));
+      for(const side of enclosure.sides||[]) {
+        const range=rangeByWallId.get(String(side.wallId));
+        if(!range) {unresolved.add(String(side.side));continue;}
+        side.rangeId=range.id;
+        range.psSides.push({markerId:enclosure.markerId,side:String(side.side)});
+      }
+      enclosure.unresolvedSides=[...unresolved];
+      enclosure.voidPreserved=true;
+      enclosure.rangeMappingStatus=unresolved.size?'manual-review-required':'mapped';
+    }
+    if(psReview&&psReview.enclosures?.some(enclosure=>enclosure.unresolvedSides.length)) {
+      psReview.status='manual-review-required';
+      psReview.note='PS labels were found, but one or more enclosure sides could not be mapped to a corrected logical wall range. Do not fill the shaft void; review every side, endpoint, connection and opening.';
+    }
+    return ranges;
   }
 
   function detectEquipmentOutlines(entities, segments, options) {
@@ -1807,6 +1872,7 @@
     const kframe = placementCandidates;
     const plainWalls = wallCandidates;
     const psReview=detectPsReview(ents,wallSourceSegs,wallReferences,{...opts,pairMin,pairMax});
+    linkPsReviewToWallRanges(wallRanges,psReview);
     const casePolicy=opts.casePolicyId?{
       id:opts.casePolicyId,scope:'case-specific',measurementStatus:opts.casePolicyMeasurementStatus||'unknown',
       wallRecognition:{kframeThicknessLimitApplied:false,recognitionSearch:{minimum:recognitionPairMin,maximum:recognitionPairMax},
@@ -1931,6 +1997,7 @@
         memberWallIds: [...(range.memberWallIds || [])],
         sourceSegmentIds: [...(range.sourceSegmentIds || [])],
         branchPoints: (range.branchPoints || []).map(point => ({...point})),
+        psSides: (range.psSides || []).map(side => ({...side})),
       })),
       source: {
         fileName: fileName || "drawing.dxf",
@@ -2162,7 +2229,7 @@
     return L.join("\n") + "\n";
   }
 
-  const api = { inspectDXF, parseDXF, segsOf, segLen, classify, extractWallCenterlines, recoverContextWallPairs, recoverCompanionWallLayerPairs, recoverResidualWallPairs, deriveWallReferences, correctWallReferenceAxes, deriveWallRanges, deriveWallOutputSegments, reviewWallCoverage, segmentsInBounds, detectPsReview, detectEquipmentOutlines, detectPlacementCandidates, detectKFrames, layerRole, summarizeLayers, buildAnnotationData, buildDXF, buildSelectedLayerDXF, buildCoverageDXF, makeSampleDXF, extentsOf, REMOVE_TYPES };
+  const api = { inspectDXF, parseDXF, segsOf, segLen, classify, extractWallCenterlines, recoverContextWallPairs, recoverCompanionWallLayerPairs, recoverResidualWallPairs, deriveWallReferences, correctWallReferenceAxes, deriveWallRanges, deriveWallOutputSegments, reviewWallCoverage, segmentsInBounds, detectPsReview, linkPsReviewToWallRanges, detectEquipmentOutlines, detectPlacementCandidates, detectKFrames, layerRole, summarizeLayers, buildAnnotationData, buildDXF, buildSelectedLayerDXF, buildCoverageDXF, makeSampleDXF, extentsOf, REMOVE_TYPES };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.CADCORE = api;
 })(typeof window !== "undefined" ? window : globalThis);

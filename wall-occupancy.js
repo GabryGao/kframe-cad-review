@@ -14,7 +14,7 @@
   // Whitelist the exchange schema: source outlines and wall thickness never enter it.
   // s is a signed distance from the axis origin, not a wall-boundary coordinate.
   function build(model = {}, assessment = {}, links = {}, wallOutputSegments) {
-    const axes = [], walls = [], groups = new Map();
+    const axes = [], walls = [], groups = new Map(), sourceWallLinks = new Map();
     let omitted = (model.omittedWalls || []).length;
     const omittedSourceIntervals=(model.omittedSourceIntervals||[]).length;
     for (const a of model.axes || []) {
@@ -47,9 +47,12 @@
       walls.push({id: serial('W-', walls.length + 1), axisId,
         from: cleanZero(Math.min(s0, s1)), to: cleanZero(Math.max(s0, s1))});
       links[walls.at(-1).id] = a.id;
+      if (a.wallId != null) sourceWallLinks.set(String(a.wallId), walls.at(-1).id);
     }
-    const wallLines = buildWallLines(wallOutputSegments, {axes, walls});
     const wallRanges = buildLogicalWallRanges(axes, walls);
+    const psEnclosures = buildPsEnclosures(model.psReview, wallRanges, sourceWallLinks);
+    const wallLines = buildWallLines(wallOutputSegments, {axes, walls});
+    const displayLines = buildDisplayLines(wallRanges, wallLines);
     const recognitionStatus = assessment.supported === false ? 'unsupported'
       : walls.length ? 'candidates-extracted' : 'no-walls-extracted';
     const unresolved = recognitionStatus === 'candidates-extracted' && model.readiness?.coverage !== 'unknown' && Array.isArray(model.unresolvedSourceIntervals)
@@ -60,14 +63,18 @@
         label: model.coordinateSystem?.unitsLabel || 'drawing units (unknown)',
         physicalScaleVerified: model.coordinateSystem?.physicalScaleVerified === true},
       convention: 'point(s) = axis.origin + s * axis.direction; from/to are signed distances in drawing units. Only source-supported wall-boundary continuity may join paired-edge omissions; other gaps are preserved.',
-      wallLineConvention: 'wallLines contains only the displayed blue wall output. start/end are direct source-drawing XY coordinates; junction connectors are explicit records.',
-      axes, walls, wallRanges, wallLines,
+      wallLineConvention: 'displayLines is the clean blue output: corrected logical wall ranges plus explicit source-supported junction connectors. wallLines retains pre-range reference fragments for traceability.',
+      axes, walls, wallRanges, wallLines, displayLines, psEnclosures,
       quality: {method: 'deterministic-geometry-baseline', interpretation: 'wall-candidates',
         recognitionStatus, reason: assessment.supported === false ? String(assessment.reasonCode || 'wall-extraction-failed') : null,
         coverage: omitted || omittedSourceIntervals || unresolved > 0 ? 'partial' : unresolved === null ? 'unknown' : 'accounted-not-validated',
         unresolvedIntervalCount: unresolved, omittedWallCount: omitted,omittedSourceIntervalCount:omittedSourceIntervals,
         ...continuityCounts(model.axes || [], new Set(Object.values(links))),
-        ...wallLineCounts(wallLines),logicalWallRangeCount:wallRanges.length,
+        ...wallLineCounts(wallLines),...displayLineCounts(displayLines),logicalWallRangeCount:wallRanges.length,
+        psEnclosureCount:psEnclosures.length,
+        completePsEnclosureCount:psEnclosures.filter(enclosure=>enclosure.unresolvedSides.length===0).length,
+        mappedPsSideCount:psEnclosures.reduce((count,enclosure)=>count+enclosure.sides.length,0),
+        unresolvedPsSideCount:psEnclosures.reduce((count,enclosure)=>count+enclosure.unresolvedSides.length,0),
         singleEdgeReferenceIds:singleEdgeIds(model,links),
         unresolvedCountBasis: 'raw paired-edge diagnostics before reference reconstruction; not missing-wall count'},
       limitations: [
@@ -126,8 +133,10 @@
           y:cleanZero(axis.origin.y+axis.direction.y*current.from)};
         const end={x:cleanZero(axis.origin.x+axis.direction.x*current.to),
           y:cleanZero(axis.origin.y+axis.direction.y*current.to)};
-        ranges.push({id:serial('R-',ranges.length+1),areaId:axis.areaId,start,end,length:current.to-current.from,
-          memberWallIds:[...current.memberWallIds],axisIds:[...current.axisIds]});
+        const axisIds=[...current.axisIds];
+        ranges.push({id:serial('R-',ranges.length+1),areaId:axis.areaId,axisId:axisIds[0],axisIds,
+          from:cleanZero(current.from),to:cleanZero(current.to),start,end,length:current.to-current.from,
+          memberWallIds:[...new Set(current.memberWallIds)],psSides:[]});
       };
       for(const span of spans.sort((a,b)=>a.from-b.from||a.to-b.to)) {
         if(!current||span.from>current.to+eps) {
@@ -142,6 +151,34 @@
       push();
     }
     return ranges;
+  }
+
+  function buildPsEnclosures(psReview, ranges, sourceWallLinks) {
+    if (!psReview || !Array.isArray(psReview.enclosures)) return [];
+    const rangeByWall=new Map();
+    for(const range of ranges)for(const wallId of range.memberWallIds)rangeByWall.set(wallId,range);
+    const markerPoints=new Map((psReview.markers||[]).map(marker=>[String(marker.id),marker.point]));
+    return psReview.enclosures.map((enclosure,index)=>{
+      const markerId=String(enclosure.markerId||`ps-marker-${index+1}`),mappedSides=[];
+      for(const side of enclosure.sides||[]) {
+        const wallId=sourceWallLinks.get(String(side.wallId)),range=rangeByWall.get(wallId);
+        if(!range)continue;
+        const mapped={side:String(side.side),rangeId:range.id,
+          connectionCount:Number.isFinite(side.connectionCount)?side.connectionCount:0,
+          connectedSides:[...(side.connectedSides||[]).map(String)],
+          mappingEvidence:[...(side.mappingEvidence||[]).map(String)]};
+        mappedSides.push(mapped);
+        if(!range.psSides.some(item=>item.markerId===markerId&&item.side===mapped.side))
+          range.psSides.push({markerId,side:mapped.side});
+      }
+      const unresolved=new Set((enclosure.unresolvedSides||[]).map(String));
+      for(const side of enclosure.sides||[])if(!mappedSides.some(item=>item.side===String(side.side)))unresolved.add(String(side.side));
+      const markerPoint=markerPoints.get(markerId)||enclosure.markerPoint;
+      return {id:`PS-${String(index+1).padStart(3,'0')}`,markerId,
+        markerPoint:point(markerPoint)?{x:markerPoint.x,y:markerPoint.y}:null,
+        sides:mappedSides,unresolvedSides:[...unresolved],unresolvedReasons:{...(enclosure.unresolvedReasons||{})},
+        shapeStatus:String(enclosure.shapeStatus||'per-side-review'),voidPreserved:true};
+    });
   }
 
   function buildWallLines(wallOutputSegments, axisData) {
@@ -166,13 +203,35 @@
     return {wallLineCount:lines.length,wallReferenceLineCount:lines.length-connectors,junctionConnectorCount:connectors};
   }
 
+  function buildDisplayLines(ranges, wallLines) {
+    const lines=(ranges||[]).map(range=>({id:range.id,role:'wall-range',axisId:range.axisId,
+      start:{...range.start},end:{...range.end},length:range.length,
+      memberWallIds:[...range.memberWallIds],psSides:(range.psSides||[]).map(side=>({...side}))}));
+    for(const line of wallLines||[])if(line.role==='junction-connector')lines.push({...line,
+      connectedWallIds:[...(line.connectedWallIds||[])]});
+    return lines;
+  }
+
+  function displayLineCounts(lines) {
+    const connectors=lines.filter(line=>line.role==='junction-connector').length;
+    return {displayLineCount:lines.length,displayWallRangeLineCount:lines.length-connectors,
+      displayJunctionConnectorCount:connectors};
+  }
+
   function segments(data) {
     return axisSegments(data);
   }
 
+  function rangeSegments(data) {
+    return (data.wallRanges||[]).map(range=>({id:range.id,x1:range.start.x,y1:range.start.y,
+      x2:range.end.x,y2:range.end.y,axisId:range.axisId,memberWallIds:[...range.memberWallIds],
+      psSides:(range.psSides||[]).map(side=>({...side}))}));
+  }
+
   function outputSegments(data) {
-    if(!Array.isArray(data.wallLines))return axisSegments(data);
-    return data.wallLines.map(line=>({id:line.id,x1:line.start.x,y1:line.start.y,x2:line.end.x,y2:line.end.y,
+    const lines=Array.isArray(data.displayLines)?data.displayLines:Array.isArray(data.wallLines)?data.wallLines:null;
+    if(!lines)return rangeSegments(data).length?rangeSegments(data):axisSegments(data);
+    return lines.map(line=>({id:line.id,x1:line.start.x,y1:line.start.y,x2:line.end.x,y2:line.end.y,
       role:line.role,connectorKind:line.connectorKind,connectedWallIds:line.connectedWallIds}));
   }
 
@@ -181,18 +240,30 @@
   function select(model={}, assessment={}, scope={id:'all',bounds:null}, wallOutputSegments) {
     const links={}, data=build(model,assessment,links,wallOutputSegments), b=scope.bounds;
     data.scope={id:scope.id||'all',intervalPolicy:'whole-intersecting-intervals',
-      wallLinePolicy:'whole-intersecting-blue-lines',omittedCountScope:'full-drawing'};
+      wallRangePolicy:'whole-intersecting-logical-ranges',wallLinePolicy:'whole-intersecting-blue-lines',omittedCountScope:'full-drawing'};
     if(b) {
-      const keep=new Set(segments(data).filter(s=>intersects(s,b)).map(s=>s.id));
+      const keepRanges=new Set(rangeSegments(data).filter(s=>intersects(s,b)).map(s=>s.id));
+      data.wallRanges=data.wallRanges.filter(range=>keepRanges.has(range.id));
+      const keep=new Set(data.wallRanges.flatMap(range=>range.memberWallIds));
       data.walls=data.walls.filter(w=>keep.has(w.id));
       const used=new Set(data.walls.map(w=>w.axisId));
       data.axes=data.axes.filter(a=>used.has(a.id));
-      data.wallRanges=buildLogicalWallRanges(data.axes,data.walls);
       data.wallLines=data.wallLines.filter(line=>intersects({x1:line.start.x,y1:line.start.y,x2:line.end.x,y2:line.end.y},b));
+      data.displayLines=buildDisplayLines(data.wallRanges,data.wallLines);
+      data.psEnclosures=data.psEnclosures.filter(enclosure=>point(enclosure.markerPoint)
+        &&enclosure.markerPoint.x>=b.minx&&enclosure.markerPoint.x<=b.maxx
+        &&enclosure.markerPoint.y>=b.miny&&enclosure.markerPoint.y<=b.maxy
+        ||enclosure.sides.some(side=>keepRanges.has(side.rangeId))).map(enclosure=>({...enclosure,
+          sides:enclosure.sides.filter(side=>keepRanges.has(side.rangeId))}));
       for(const id of Object.keys(links))if(!keep.has(id))delete links[id];
       Object.assign(data.quality,continuityCounts(model.axes || [],new Set(Object.values(links))));
       Object.assign(data.quality,wallLineCounts(data.wallLines));
+      Object.assign(data.quality,displayLineCounts(data.displayLines));
       data.quality.logicalWallRangeCount=data.wallRanges.length;
+      data.quality.psEnclosureCount=data.psEnclosures.length;
+      data.quality.completePsEnclosureCount=data.psEnclosures.filter(enclosure=>enclosure.unresolvedSides.length===0).length;
+      data.quality.mappedPsSideCount=data.psEnclosures.reduce((count,enclosure)=>count+enclosure.sides.length,0);
+      data.quality.unresolvedPsSideCount=data.psEnclosures.reduce((count,enclosure)=>count+enclosure.unresolvedSides.length,0);
       data.quality.singleEdgeReferenceIds=singleEdgeIds(model,links);
       if(data.quality.unresolvedIntervalCount!==null) {
         const unresolved=model.unresolvedSourceIntervals;
@@ -205,7 +276,7 @@
       const q=data.quality;
       q.coverage=q.omittedWallCount || q.omittedSourceIntervalCount || q.unresolvedIntervalCount>0 ? 'partial'
         : q.unresolvedIntervalCount===null ? 'unknown' : 'accounted-not-validated';
-      if(q.recognitionStatus==='candidates-extracted'&&!data.walls.length)q.recognitionStatus='no-walls-in-area';
+      if(q.recognitionStatus==='candidates-extracted'&&!data.wallRanges.length)q.recognitionStatus='no-walls-in-area';
     }
     return {data,links};
   }
@@ -227,7 +298,7 @@
       `Schema: ${data.schema}`,
       `Units: ${singleLine(data.units.label)} (code ${data.units.code})`,
       `実寸倍率 / Physical scale verified: ${data.units.physicalScaleVerified ? 'yes' : 'no'}`,
-      `青い壁線 / Blue wall lines: ${data.wallLines?.length ?? data.walls.length} · 接続線 / Junction connectors: ${data.quality.junctionConnectorCount || 0}`,
+      `青い壁線 / Blue wall lines: ${data.displayLines?.length ?? data.wallRanges?.length ?? data.walls.length} · 接続線 / Junction connectors: ${data.quality.displayJunctionConnectorCount ?? data.quality.junctionConnectorCount ?? 0}`,
       `壁区間 / Wall intervals: ${data.walls.length} · 連続壁範囲 / Logical wall ranges: ${data.wallRanges?.length || 0} · 軸 / Axes: ${data.axes.length}`,
       `出力範囲 / Output scope: ${singleLine(data.scope?.id || 'all')}`,
       '境界を横切る壁は全区間を保持します。出力できなかった壁の件数は全図の値です。',
@@ -238,6 +309,7 @@
       's は軸の原点からの符号付き距離です。点(s) = 原点 + s × 方向。',
       's is signed distance from the axis origin: point(s) = origin + s × direction.',
       `原線に基づく接続 / Source-supported reconnections: ${data.quality.continuityJoinCount||0} · 簡略基準線 / Simplified references: ${data.quality.reconstructedReferenceCount||0}`,
+      `PS各辺 / PS sides: ${data.quality.mappedPsSideCount||0} mapped · ${data.quality.unresolvedPsSideCount||0} unresolved; the shaft void is never filled.`,
       `片側原線の暫定基準 / Provisional source-edge references: ${(data.quality.singleEdgeReferenceIds||[]).join(', ')||'none / なし'}`,
       'これらは元の片側線の位置です。壁芯・壁厚は未確認で、確定した壁として扱わないでください。',
       'These references follow an original edge, not a verified wall center. Do not treat them as confirmed walls.',
@@ -251,13 +323,14 @@
         `理由コード / Reason: ${singleLine(data.quality.reason || data.quality.recognitionStatus)}`, '');
     }
     const byAxis = new Map(data.axes.map(a => [a.id, []]));
-    for (const wall of data.walls) byAxis.get(wall.axisId)?.push(wall);
+    for (const range of data.wallRanges||[]) byAxis.get(range.axisId)?.push(range);
     for (const a of data.axes) {
       lines.push(`[${a.id}] ${singleLine(a.name)} · ${singleLine(a.areaId)}`,
         a.nameSource === 'drawing' ? '名前：図面から検出 / Name: detected from drawing'
           : '名前：自動生成（原図の通り名ではない） / Name: generated, not an original grid label',
         `原点 / origin = (${a.origin.x}, ${a.origin.y}); 方向 / direction = (${a.direction.x}, ${a.direction.y})`);
-      for (const w of byAxis.get(a.id)) lines.push(`  ${w.id} 壁 / wall: ${w.from} → ${w.to}`);
+      for (const range of byAxis.get(a.id)) lines.push(`  ${range.id} 連続壁範囲 / logical wall range: ${range.from} → ${range.to}`,
+        `    元区間 / source intervals: ${range.memberWallIds.join(', ')||'none / なし'}${range.psSides.length?` · PS: ${range.psSides.map(item=>`${item.markerId}:${item.side}`).join(', ')}`:''}`);
       lines.push('');
     }
     lines.push('注意 / Limitations',
@@ -299,5 +372,5 @@
 ${lines}
 </g></svg>`;
   }
-  return {build, select, segments, outputSegments, hitTest, toText, imageLayout, toSVG};
+  return {build, select, segments, rangeSegments, outputSegments, hitTest, toText, imageLayout, toSVG};
 });
