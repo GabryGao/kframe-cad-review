@@ -383,6 +383,12 @@
     return (value.originalSegs || []).filter(segment=>layers.has(segment.layer));
   }
 
+  function matchedWallSegments(result) {
+    const value=result || state.result;
+    if(!value)return [];
+    return value.wallBoundaryIntervals || recognizedWallSegments(value);
+  }
+
   function updateInfo() {
     if (!state.result) return;
     const ext = state.result.extents, psReview=state.result.psReview;
@@ -393,7 +399,8 @@
       <div><dt>Format / 形式</dt><dd>${state.convertedText ? 'DWG → local ASCII DXF' : 'ASCII DXF'}</dd></div>
       <div><dt>Units / 単位</dt><dd>${escapeHtml(state.inspection.unitsLabel)}${state.inspection.unitsCode !== 4 ? ' (relative mode / 相対)' : ''}</dd></div>
       <div><dt>Range / 図面範囲</dt><dd>${formatNumber(ext.w)} × ${formatNumber(ext.h)}</dd></div>
-      <div><dt>Wall outlines / 壁輪郭線</dt><dd>${(state.result.wallBoundarySegments || []).length}</dd></div>
+      <div><dt>Wall source Layer / 壁源レイヤー</dt><dd>${(state.result.wallBoundarySegments || []).length}</dd></div>
+      <div><dt>Matched source intervals / 対応済み原線区間</dt><dd>${matchedWallSegments().length}</dd></div>
       <div><dt>Wall centerlines / 壁中心線</dt><dd>${state.result.wallCenterlines.length}</dd></div>
       <div><dt>Short omissions / 短壁省略</dt><dd>${state.result.wallCoverage?.omitted?.length || 0}</dd></div>
       <div><dt>PS review / PS確認</dt><dd>${psReview?.markers?.length || 0} marker(s) · ${psMapped} mapped side(s) · ${psUnresolved} unresolved · ${escapeHtml(psReview?.status || 'not-found')}</dd></div>
@@ -522,7 +529,7 @@
       ? `${state.result.existingKBraces.length} existing K-shaped brace assembly detected. / 既存K型筋違 ${state.result.existingKBraces.length}件を補助検出。`
       : 'No existing K-shaped brace detected. / 既存K型筋違は未検出です。';
     $('stage-original-meta').textContent = `${state.result.stats.entities} source entities / 原図要素 ${state.result.stats.entities}`;
-    $('stage-walls-meta').textContent = `${wallBoundaries.length} wall-outline segments · ${walls.length} wall references / 壁輪郭線 ${wallBoundaries.length}・壁基準線 ${walls.length}`;
+    $('stage-walls-meta').textContent = `${matchedWallSegments().length} matched source intervals · ${walls.length} wall references / 対応済み原線区間 ${matchedWallSegments().length}・壁基準線 ${walls.length}`;
     $('stage-candidates-meta').textContent = `${candidates.length} candidates · ${high} high / 候補 ${candidates.length}件`;
     $('stage-clean-meta').textContent = `WALL ${cleanWalls.length} · ${junctions} source-supported joins / 壁線 ${cleanWalls.length}・原線根拠の接続 ${junctions}`;
     $('candidate-list').innerHTML = candidates.map(candidateCard).join('') || '<p>No placement candidates / 配置候補なし</p>';
@@ -630,13 +637,13 @@
 
     const wallsCtx = stageCanvases.walls.getContext('2d');
     drawSegmentsOn(stageCanvases.walls, wallsCtx, state.result.originalSegs, '#cbd3df', 0.85, 0.38);
-    drawSegmentsOn(stageCanvases.walls, wallsCtx, recognizedWallSegments(), '#ffb3ad', 5.6, 0.42);
-    drawSegmentsOn(stageCanvases.walls, wallsCtx, recognizedWallSegments(), '#d92d20', 1.35, 0.96);
+    drawSegmentsOn(stageCanvases.walls, wallsCtx, matchedWallSegments(), '#ffb3ad', 5.6, 0.42);
+    drawSegmentsOn(stageCanvases.walls, wallsCtx, matchedWallSegments(), '#d92d20', 1.35, 0.96);
     drawSegmentsOn(stageCanvases.walls, wallsCtx, cleanWallSegments(), '#176fe6', 2.35, 0.98);
 
     const candidatesCtx = stageCanvases.candidates.getContext('2d');
     drawSegmentsOn(stageCanvases.candidates, candidatesCtx, state.result.originalSegs, '#d7dee8', 0.7, 0.26);
-    drawSegmentsOn(stageCanvases.candidates, candidatesCtx, recognizedWallSegments(), '#d92d20', 3.5, 0.24);
+    drawSegmentsOn(stageCanvases.candidates, candidatesCtx, matchedWallSegments(), '#d92d20', 3.5, 0.24);
     drawSegmentsOn(stageCanvases.candidates, candidatesCtx, cleanWallSegments(), '#176fe6', 1.9, 0.95);
     highlightedCandidates.forEach(candidate => {
       const decision = state.decisions[candidate.id] || 'unreviewed';
@@ -708,8 +715,8 @@
       drawLayerSymbols(ctx, canvas, drawingTransform(), state.inspectedLayer);
     }
     if ($('show-wall').checked) {
-      drawSegments(recognizedWallSegments(), '#ffb3ad', 6, 0.42);
-      drawSegments(recognizedWallSegments(), '#d92d20', 1.35, 0.96);
+      drawSegments(matchedWallSegments(), '#ffb3ad', 6, 0.42);
+      drawSegments(matchedWallSegments(), '#d92d20', 1.35, 0.96);
       drawSegments(cleanWallSegments(), '#2979ff', 2.2, 0.94);
     }
     if ($('show-kframe').checked) {
@@ -951,15 +958,16 @@
     const walls=result.wallReferences || result.wallCenterlines || [], unresolved=result.wallCoverage?.unresolved || [];
     const ranges=result.wallRanges || walls;
     const omitted=result.wallCoverage?.omitted || [];
-    const boundaries=result.wallBoundarySegments || [];
+    const boundaries=result.wallBoundaryIntervals || result.wallBoundarySegments || [];
+    const sourceLayerSegments=result.wallBoundarySegments || [];
     const visible=CADCORE.segmentsInBounds(walls,bounds),visibleRanges=CADCORE.segmentsInBounds(ranges,bounds),visibleWalls=visibleRanges.length;
     const visibleBoundaries=CADCORE.segmentsInBounds(boundaries,bounds).length;
     const visibleJoins=visible.reduce((n,w)=>n+(w.continuity?.gaps?.length||0),0);
     const visibleSingle=visible.filter(w=>w.centerlineBasis==='single-edge-hypothesis').length;
     const visibleUnresolved=CADCORE.segmentsInBounds(unresolved,bounds).length;
     const visibleOmitted=CADCORE.segmentsInBounds(omitted,bounds).length;
-    return {visibleWalls,totalWalls:ranges.length,visibleIntervals:visible.length,totalIntervals:walls.length,visibleBoundaries,totalBoundaries:boundaries.length,visibleJoins,visibleSingle,visibleUnresolved,totalUnresolved:unresolved.length,visibleOmitted,totalOmitted:omitted.length,
-      text:`Current area: ${visibleBoundaries} wall-outline segments · ${visibleWalls} corrected logical wall ranges · ${visibleJoins} source-supported reconnections. Full drawing: ${boundaries.length} wall-outline segments · ${ranges.length} logical ranges. / 表示領域：壁輪郭線${visibleBoundaries}本・補正後の連続壁範囲${visibleWalls}区間・原線に基づく接続${visibleJoins}か所。全図：壁輪郭線${boundaries.length}本・連続壁範囲${ranges.length}区間。`};
+    return {visibleWalls,totalWalls:ranges.length,visibleIntervals:visible.length,totalIntervals:walls.length,visibleBoundaries,totalBoundaries:boundaries.length,totalSourceLayerSegments:sourceLayerSegments.length,visibleJoins,visibleSingle,visibleUnresolved,totalUnresolved:unresolved.length,visibleOmitted,totalOmitted:omitted.length,
+      text:`Current area: ${visibleBoundaries} matched source intervals · ${visibleWalls} corrected logical wall ranges · ${visibleJoins} source-supported reconnections. Full drawing: ${boundaries.length} matched source intervals from ${sourceLayerSegments.length} source-Layer segments · ${ranges.length} logical ranges. / 表示領域：対応済み原線区間${visibleBoundaries}本・補正後の連続壁範囲${visibleWalls}区間・原線に基づく接続${visibleJoins}か所。全図：壁源レイヤー${sourceLayerSegments.length}本中、対応済み原線区間${boundaries.length}本・連続壁範囲${ranges.length}区間。`};
   }
 
   function renderWallCoverage() {
@@ -967,7 +975,7 @@
     const unresolved=state.result.wallCoverage?.unresolved || [];
     const omitted=state.result.wallCoverage?.omitted || [];
     const summary=coverageSummary(state.result,scopeBounds());
-    $('wall-output-caption').textContent=`Red: ${summary.visibleBoundaries} recognized source wall-outline segments. Blue: ${summary.visibleWalls} corrected logical wall ranges derived from ${summary.visibleIntervals} source intervals, including ${summary.visibleSingle} provisional source-edge intervals · ${summary.visibleJoins} source-supported reconnections. / 赤：認識済み壁輪郭線${summary.visibleBoundaries}本。青：元区間${summary.visibleIntervals}本から整理した補正後の連続壁範囲${summary.visibleWalls}区間（片側原線の暫定区間${summary.visibleSingle}本）・原線に基づく接続${summary.visibleJoins}か所。`;
+    $('wall-output-caption').textContent=`Red: ${summary.visibleBoundaries} clipped source intervals that directly support the blue result; full source-Layer entities remain in the original view. Blue: ${summary.visibleWalls} corrected logical wall ranges derived from ${summary.visibleIntervals} source intervals, including ${summary.visibleSingle} provisional source-edge intervals · ${summary.visibleJoins} source-supported reconnections. / 赤：青い結果を直接支える範囲だけに切り出した原線${summary.visibleBoundaries}区間。壁源レイヤーの全CAD実体は原図表示に保持します。青：元区間${summary.visibleIntervals}本から整理した補正後の連続壁範囲${summary.visibleWalls}区間（片側原線の暫定区間${summary.visibleSingle}本）・原線に基づく接続${summary.visibleJoins}か所。`;
     const coverageView=$('result-view').value==='coverage';
     $('show-unresolved').disabled=!coverageView;
     $('coverage-status').textContent=summary.visibleUnresolved||summary.visibleOmitted
@@ -1007,8 +1015,8 @@
     // Inspecting annotation/equipment must never crop the independent wall output.
     const lines=state.semanticModel&&typeof WALLOCCUPANCY!=='undefined'
       ?WALLOCCUPANCY.outputSegments(occupancyData()):cleanWallSegments();
-    drawSegmentsOn(clean, clean.getContext('2d'), recognizedWallSegments(), '#ffb3ad', 5.2, 0.42, [], outputBounds);
-    drawSegmentsOn(clean, clean.getContext('2d'), recognizedWallSegments(), '#d92d20', 1.35, 0.98, [], outputBounds);
+    drawSegmentsOn(clean, clean.getContext('2d'), matchedWallSegments(), '#ffb3ad', 5.2, 0.42, [], outputBounds);
+    drawSegmentsOn(clean, clean.getContext('2d'), matchedWallSegments(), '#d92d20', 1.35, 0.98, [], outputBounds);
     drawSegmentsOn(clean, clean.getContext('2d'), lines, '#176fe6', 2.2, 1, [], outputBounds);
     if($('result-view').value==='coverage') {
       drawSegmentsOn(clean, clean.getContext('2d'), state.result.wallCoverage?.boundaryDetails||[], '#176fe6', 0.9, 0.8, [], outputBounds);

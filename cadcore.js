@@ -902,6 +902,50 @@
     return ranges;
   }
 
+  function deriveWallBoundaryIntervals(segments, references) {
+    const eps = 1e-4;
+    const sourceMap = new Map((segments || []).filter(segment => segment && segment.id)
+      .map((segment, index) => [segment.id, normalizedSegment(segment, index)]));
+    const buckets = new Map();
+    const add = (id, span) => {
+      const source = sourceMap.get(id);
+      if (!source || !Array.isArray(span) || span.length !== 2 || !span.every(Number.isFinite)) return;
+      const values = span.map(value => Math.max(0, Math.min(source.length, value))).sort((a, b) => a - b);
+      if (values[1] - values[0] <= eps) return;
+      if (!buckets.has(id)) buckets.set(id, []);
+      buckets.get(id).push(values);
+    };
+    for (const wall of references || []) {
+      const primary = Array.isArray(wall.sourceIntervals) && wall.sourceIntervals.length
+        ? wall.sourceIntervals
+        : (wall.sourceSegmentIds || []).map(id => ({id, span: [0, sourceMap.get(id)?.length]}));
+      const supporting = Array.isArray(wall.supportingSourceIntervals) && wall.supportingSourceIntervals.length
+        ? wall.supportingSourceIntervals
+        : (wall.supportingSourceSegmentIds || []).map(id => ({id, span: [0, sourceMap.get(id)?.length]}));
+      for (const interval of [...primary, ...supporting]) add(interval.id, interval.span);
+    }
+    const output = [];
+    for (const [sourceId, spans] of buckets) {
+      const source = sourceMap.get(sourceId);
+      let current = null, intervalIndex = 0;
+      const push = () => {
+        if (!current) return;
+        const start = pointAtDistance(source, current[0]), end = pointAtDistance(source, current[1]);
+        output.push({id: `${sourceId}-wall-interval-${++intervalIndex}`, sourceSegmentId: sourceId,
+          layer: source.layer || '0', meaning: 'source-wall-longitudinal-interval',
+          x1: start.x, y1: start.y, x2: end.x, y2: end.y, length: current[1] - current[0]});
+      };
+      for (const span of spans.sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
+        if (!current || span[0] > current[1] + eps) {
+          push();
+          current = [...span];
+        } else current[1] = Math.max(current[1], span[1]);
+      }
+      push();
+    }
+    return output;
+  }
+
   function deriveWallOutputSegments(segments, references) {
     const eps=1e-4, angleTolerance=Math.sin(Math.PI/36);
     const sourceMap=new Map(segments.filter(s=>s&&s.id).map(s=>[s.id,normalizedSegment(s)]));
@@ -1823,6 +1867,7 @@
     const wallReferences = correctWallReferenceAxes(wallSourceSegs,
       [...deriveWallReferences(wallSourceSegs,selectedWallCandidates),...(supported?singleReferences:[])]);
     const wallRanges = deriveWallRanges(wallReferences);
+    const wallBoundaryIntervals = deriveWallBoundaryIntervals(wallSourceSegs, wallReferences);
     const wallOutputSegments = deriveWallOutputSegments(wallSourceSegs,wallReferences);
     const wallLayerAssessments = new Map((layerAnalysis.layers || []).map(layer => [layer.name, layer]));
     const wallBoundaryLayers = [...new Set([
@@ -1900,7 +1945,7 @@
     return {
       removedSegs, excludedSegs, originalSegs, keptSegs: originalSegs,
       walls: wallCandidates, wallCenterlines: wallCandidates, wallCandidates, plainWalls,
-      wallReferences, wallRanges, wallOutputSegments, wallBoundaryLayers, wallBoundarySegments,
+      wallReferences, wallRanges, wallOutputSegments, wallBoundaryLayers, wallBoundarySegments, wallBoundaryIntervals,
       rawWallCandidates, rawPlacementCandidates, drawingAssessment,
       layerAnalysis, selectedWallLayers,extractedWallLayers,
       wallCoverage,casePolicy,psReview,equipmentReview,structuralModelVerification,completionReview,
@@ -1920,6 +1965,7 @@
         wallOutputSegs: wallOutputSegments.length,
         wallJunctionSegs: wallOutputSegments.filter(segment=>segment.outputRole==='junction-connector').length,
         wallBoundarySegs: wallBoundarySegments.length,
+        wallBoundaryIntervals: wallBoundaryIntervals.length,
         excludedEquipmentOutlines: equipmentReview.outlines.length,
         excludedEquipmentSegs: equipmentReview.sourceSegmentIds.length,
         kframeSegs: placementCandidates.length,
@@ -1975,6 +2021,13 @@
         id: segment.id,
         layer: segment.layer || '0',
         meaning: 'source-wall-boundary',
+        geometry: { x1: segment.x1, y1: segment.y1, x2: segment.x2, y2: segment.y2 },
+      })),
+      wallBoundaryIntervals: (result && result.wallBoundaryIntervals || []).map(segment => ({
+        id: segment.id,
+        sourceSegmentId: segment.sourceSegmentId || null,
+        layer: segment.layer || '0',
+        meaning: 'source-wall-longitudinal-interval',
         geometry: { x1: segment.x1, y1: segment.y1, x2: segment.x2, y2: segment.y2 },
       })),
       wallOutputSegments: (result && result.wallOutputSegments || []).map(segment => ({
@@ -2229,7 +2282,7 @@
     return L.join("\n") + "\n";
   }
 
-  const api = { inspectDXF, parseDXF, segsOf, segLen, classify, extractWallCenterlines, recoverContextWallPairs, recoverCompanionWallLayerPairs, recoverResidualWallPairs, deriveWallReferences, correctWallReferenceAxes, deriveWallRanges, deriveWallOutputSegments, reviewWallCoverage, segmentsInBounds, detectPsReview, linkPsReviewToWallRanges, detectEquipmentOutlines, detectPlacementCandidates, detectKFrames, layerRole, summarizeLayers, buildAnnotationData, buildDXF, buildSelectedLayerDXF, buildCoverageDXF, makeSampleDXF, extentsOf, REMOVE_TYPES };
+  const api = { inspectDXF, parseDXF, segsOf, segLen, classify, extractWallCenterlines, recoverContextWallPairs, recoverCompanionWallLayerPairs, recoverResidualWallPairs, deriveWallReferences, correctWallReferenceAxes, deriveWallRanges, deriveWallBoundaryIntervals, deriveWallOutputSegments, reviewWallCoverage, segmentsInBounds, detectPsReview, linkPsReviewToWallRanges, detectEquipmentOutlines, detectPlacementCandidates, detectKFrames, layerRole, summarizeLayers, buildAnnotationData, buildDXF, buildSelectedLayerDXF, buildCoverageDXF, makeSampleDXF, extentsOf, REMOVE_TYPES };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.CADCORE = api;
 })(typeof window !== "undefined" ? window : globalThis);

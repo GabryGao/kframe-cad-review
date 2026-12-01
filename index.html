@@ -106,7 +106,7 @@
         <label for="result-view" class="result-view-control">Result view / 結果の表示<select id="result-view"><option value="wall-lines">Wall lines only / 壁線のみ</option><option value="coverage">Source coverage / 原線の確認</option></select></label>
         <div class="layer-comparison">
           <figure><figcaption><strong>Recognized wall sources on original</strong><span>元図上の認識済み壁源</span></figcaption><canvas id="layer-context-canvas" aria-label="Original drawing with every recognized wall-source Layer highlighted red / 元図上で認識済みの全壁源レイヤーを赤く表示"></canvas><p>Red = every recognized wall-source Layer · Cyan = inspected non-wall Layer · Gray = other geometry<br>赤＝認識済みの全壁源レイヤー・水色＝確認中の非壁レイヤー・灰色＝その他</p></figure>
-          <figure><figcaption><strong>Corrected logical wall ranges</strong><span>補正後の連続壁範囲</span></figcaption><canvas id="wall-result-canvas" aria-label="Corrected logical wall ranges as blue 2D lines; source coverage view adds unresolved intervals / 青い2D線は補正後の連続壁範囲・原線確認では未確定区間も表示"></canvas><p id="wall-output-caption"></p></figure>
+          <figure><figcaption><strong>Corrected logical wall ranges</strong><span>補正後の連続壁範囲</span></figcaption><canvas id="wall-result-canvas" aria-label="Blue corrected wall ranges over clipped red source intervals that directly support them; source coverage view adds unresolved intervals / 青い補正後の壁範囲と、それを直接支える範囲だけに切り出した赤い原線。原線確認では未確定区間も表示"></canvas><p id="wall-output-caption"></p></figure>
         </div>
         <section id="wall-position-workbench" class="position-workbench" aria-labelledby="position-title">
           <div class="position-heading"><h3 id="position-title">Corrected axis + wall range <span>補正基準線・連続壁範囲</span></h3><p id="position-summary"></p></div>
@@ -120,7 +120,7 @@
           <p id="coverage-status" role="status"></p>
           <details class="flow-disclosure"><summary>Unresolved source lines &amp; reasons / 未確定の原線と理由</summary>
           <label class="coverage-toggle"><input id="show-unresolved" type="checkbox" checked> In source coverage: show unresolved lines / 原線確認で未確定線を表示</label>
-          <p class="coverage-legend"><span>Red = all recognized source wall outlines; blue = corrected logical wall ranges / 赤＝認識した全壁輪郭線、青＝補正後の連続壁範囲</span><span>Source coverage: thin blue = explained detail; amber dashed = unresolved or recorded short omission / 原線確認：細い青＝説明済みの細部、橙の破線＝未確定または短壁省略</span></p>
+          <p class="coverage-legend"><span>Red = clipped source intervals supporting the blue result; the complete source Layer remains in the original view / 赤＝青い結果を支える範囲だけに切り出した原線。壁源レイヤー全体は原図表示に保持</span><span>Source coverage: thin blue = explained detail; amber dashed = unresolved or recorded short omission / 原線確認：細い青＝説明済みの細部、橙の破線＝未確定または短壁省略</span></p>
           <ul id="coverage-reasons"></ul>
           <details class="flow-disclosure"><summary>Why are these lines unresolved? / 未確定になった理由</summary><p>The 12 longest unresolved intervals in the current area. All intervals and source IDs are included in review JSON.<br>表示領域内の長い未確定区間から12件を表示。全区間と元線IDは確認JSONに含まれます。</p><div class="table-scroll"><table><thead><tr><th>Source line / 元線</th><th>Reason / 理由</th></tr></thead><tbody id="coverage-examples"></tbody></table></div></details>
           </details>
@@ -165,7 +165,7 @@
           </article>
           <article class="stage-card wall-stage">
             <header><span>02</span><div><strong>Wall Detection</strong><small>壁の自動検出</small></div></header>
-            <div class="stage-canvas-wrap"><canvas class="stage-canvas" id="stage-walls"></canvas><p class="stage-placeholder">Wall outlines + references<br>壁輪郭線＋壁基準線</p></div>
+            <div class="stage-canvas-wrap"><canvas class="stage-canvas" id="stage-walls"></canvas><p class="stage-placeholder">Matched source intervals + references<br>対応済み原線区間＋壁基準線</p></div>
             <footer id="stage-walls-meta">Detected walls / 検出壁 —</footer>
           </article>
           <article class="stage-card candidate-stage">
@@ -290,9 +290,9 @@
   <script src="semantic-axes.js?v=20261130-logical-wall-ranges-2"></script>
   <script src="wall-occupancy.js?v=20261130-logical-wall-ranges-2"></script>
   <script src="layer-explanations.js?v=20261104-no-length-equipment-corners-1"></script>
-  <script src="cadcore.js?v=20261130-logical-wall-ranges-2"></script>
+  <script src="cadcore.js?v=20261201-matched-source-intervals-1"></script>
   <script src="native-layers.js?v=20261021-layers-2"></script>
   <script src="local-examples.js" data-local-only></script>
-  <script src="app.js?v=20261130-logical-wall-ranges-2"></script>
+  <script src="app.js?v=20261201-matched-source-intervals-1"></script>
 </body>
 </html>
